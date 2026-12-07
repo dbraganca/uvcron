@@ -1,0 +1,42 @@
+# Publish uvcron: to PyPI when a version tag (v0.1.0) is pushed, to TestPyPI when run by
+# hand. Trusted publishing: PyPI trusts this workflow, so no token is stored anywhere.
+name: publish
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: ${{ github.event_name == 'push' && 'pypi' || 'testpypi' }}
+    permissions:
+      contents: read
+      id-token: write  # lets PyPI verify this workflow
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: astral-sh/setup-uv@v10.3.3
+
+      - name: Test
+        run: uv sync --locked && uv run pytest
+
+      - name: Check the tag matches the version
+        if: github.event_name == 'push'
+        run: test "v$(uv version --short)" = "$GITHUB_REF_NAME"
+
+      - name: Build
+        run: uv build
+
+      - name: Publish to TestPyPI
+        if: github.event_name == 'workflow_dispatch'
+        run: uv publish --trusted-publishing always --publish-url https://test.pypi.org/legacy/
+
+      - name: Publish to PyPI
+        if: github.event_name == 'push'
+        run: uv publish --trusted-publishing always

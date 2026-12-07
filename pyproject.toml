@@ -1,0 +1,70 @@
+[project]
+name = "uvcron"
+version = "0.1.0"
+description = "Turn a recurring job into a plain Python script that runs on a schedule, with no LLM in the loop."
+authors = [
+    {name = "Diogo Braganca"},
+]
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+keywords = ["cron", "scheduler", "uv", "pep-723", "github-actions", "launchd", "agents"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: Console",
+    "Intended Audience :: Developers",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Systems Administration",
+    "Topic :: Utilities",
+]
+dependencies = [
+    "typer>=0.12",
+    "rich>=13",
+]
+
+[project.urls]
+Repository = "https://github.com/dbraganca/uvcron"
+Issues = "https://github.com/dbraganca/uvcron/issues"
+
+[project.scripts]
+uvcron = "uvcron.cli:app"
+
+[build-system]
+requires = ["hatchling>=1.27"]  # PEP 639 license metadata
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/uvcron"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pyyaml>=6.0.3",
+    "ruff>=0.6",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-m 'not integration'"
+markers = [
+    "integration: touches real GitHub or the real scheduler (skipped by default)",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+extend-exclude = ["*.md"]  # do not reformat code blocks in docs
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+# A secret is one TOML inline table in the PEP 723 header, so its line can't be wrapped.
+"examples/tasks/*.py" = ["E501"]
