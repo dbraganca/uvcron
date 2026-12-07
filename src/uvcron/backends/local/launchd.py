@@ -19,7 +19,7 @@ from uvcron.errors import UvcronError
 from uvcron.schedule import to_calendar
 from uvcron.task import Task
 
-# Where a launchd job looks for programs; the dirs of uv and uvcron go first.
+# launchd jobs don't get the login shell's PATH, so the plist sets one.
 BASE_PATH = ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin")
 
 
@@ -46,7 +46,7 @@ def render(task: Task, root: Path, uvcron: str, uv: str, log: Path) -> str:
         "ProgramArguments": [uvcron, "run", task.name, "--json"],
         "WorkingDirectory": str(root),
         "EnvironmentVariables": env,
-        "StartCalendarInterval": to_calendar(task.uvcron["schedule"]),
+        "StartCalendarInterval": to_calendar(task.schedule),
         "StandardOutPath": str(log),
         "StandardErrorPath": str(log),
     }
@@ -57,7 +57,7 @@ def render(task: Task, root: Path, uvcron: str, uv: str, log: Path) -> str:
         f"     To change it, edit the task's header and run `uvcron deploy {task.name}`;",
         "     edits made here are overwritten on the next deploy.",
         f"     Without uvcron, this job is equivalent to: uv run tasks/{task.name}.py",
-        f'     Schedule "{task.uvcron["schedule"]}" in this Mac\'s time zone. If the Mac is',
+        f'     Schedule "{task.schedule}" in this Mac\'s time zone. If the Mac is',
         "     asleep at a run time, launchd runs the task once when it wakes.",
     ]
     body = "\n".join(comment).replace("--", "- -")  # XML comments can't contain "--"
@@ -79,11 +79,9 @@ class Launchd(Protocol):
 
     def load(self, plist: Path) -> None:
         """Load the job, replacing a loaded job with the same label."""
-        ...
 
     def start(self, label: str) -> None:
         """Start a loaded job now; nothing happens if it is already running."""
-        ...
 
 
 class Launchctl:
@@ -93,7 +91,10 @@ class Launchctl:
         self.domain = f"gui/{os.getuid()}"
 
     def is_loaded(self, label: str) -> bool:
-        return self._run("print", f"{self.domain}/{label}").returncode == 0
+        try:
+            return self._run("print", f"{self.domain}/{label}").returncode == 0
+        except FileNotFoundError:  # no launchctl: not a Mac, so nothing is loaded
+            return False
 
     def load(self, plist: Path) -> None:
         self._run("bootout", f"{self.domain}/{plist.stem}")  # fails harmlessly if not loaded

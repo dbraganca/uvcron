@@ -16,18 +16,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from uvcron import tasks_md
-from uvcron.backends.base import (
-    PENDING,
-    Backend,
-    DeployResult,
-    Run,
-    backend_for,
-    write_generated,
-)
+from uvcron import keychain, tasks_md
+from uvcron.backends.base import PENDING, Backend, DeployResult, Run, write_generated
+from uvcron.backends.github.gh import GitHub
 from uvcron.errors import UvcronError
-from uvcron.runner import DEFAULT_TIMEOUT_MINUTES
-from uvcron.task import Task, check_task, load_task
+from uvcron.task import CheckResult, Task, check_task, load_task
 
 FAILED = ("failed", "timeout")
 POLL_SECONDS = 5.0
@@ -46,7 +39,7 @@ class TaskStatus:
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         if self.last_run:
-            d["last_run"] = {k: v for k, v in asdict(self.last_run).items() if v is not None}
+            d["last_run"] = self.last_run.to_dict()
         return d
 
 
@@ -59,9 +52,9 @@ def task_status(task: Task, backend: Backend, now: datetime | None = None) -> Ta
         upcoming = when.astimezone(UTC).isoformat() if when else None
     return TaskStatus(
         task.name,
-        task.uvcron.get("target", "local"),
-        task.uvcron.get("schedule"),
-        task.uvcron.get("timezone"),
+        task.target,
+        task.schedule,
+        task.timezone,
         deployed,
         runs[0] if runs else None,
         upcoming,
@@ -79,7 +72,7 @@ def statuses(
             task = load_task(path)
         except UvcronError as e:
             return {"task": path.stem, "error": e.to_dict()}
-        return task_status(task, backend_for(task, backends), now).to_dict()
+        return task_status(task, backends[task.target], now).to_dict()
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         rows = list(pool.map(one, paths))
@@ -117,17 +110,64 @@ def deploy(path: Path, backends: Mapping[str, Backend]) -> DeployResult:
     if checked.errors:
         raise checked.errors[0]
     task = load_task(path)
-    backend = backend_for(task, backends)
+    backend = backends[task.target]
     result = backend.deploy(task)
     when = backend.next_run(task, datetime.now(UTC)) if result.active else None
     index = tasks_md.render(sorted(path.parent.glob("*.py")), backends)
-    written = write_generated(tasks_md.PATH, index, str(tasks_md.PATH))
+    written = write_generated(tasks_md.PATH, index)
     return replace(
         result,
         warnings=checked.warnings + result.warnings,
         tasks_md=written,
         next_run=when.astimezone(UTC).isoformat() if when else None,
     )
+
+
+def check(paths: list[Path], gh: GitHub) -> list[CheckResult]:
+    """check_task for each path, plus where each declared secret is kept: names, never values.
+
+    Locally only the keychain counts, not this shell's environment: the question is whether
+    the scheduled run will have the secret, and launchd and GitHub never see this shell.
+    A github task's secret also counts if GitHub has it, since deploy uploads the rest.
+    Read-only, so an agent can run it before `deploy`.
+    """
+    on_github: set[str] | UvcronError | None = None
+    results = []
+    for path in paths:
+        checked = check_task(path)
+        if not checked.ok:
+            results.append(checked)
+            continue
+        task = load_task(path)
+        github = task.target == "github"
+        warnings = list(checked.warnings)
+        if github and task.secrets and on_github is None:
+            try:
+                on_github = gh.secret_names()
+            except UvcronError as e:
+                on_github = e
+        where = {}
+        for name in task.secrets:
+            where[name] = ["keychain"] if keychain.read(name) else []
+            if github and isinstance(on_github, set) and name in on_github:
+                where[name].append("github")
+        if github and isinstance(on_github, UvcronError) and task.secrets:
+            warnings.append(on_github)
+        if missing := [n for n, w in where.items() if not w]:
+            warnings.append(keychain.missing_error(task.name, missing, task.secrets))
+        if task.issue_on_failure and not github:
+            try:
+                gh.repo()
+            except UvcronError as e:
+                warnings.append(
+                    UvcronError(
+                        "issue_has_no_repo",
+                        f"on_failure opens a GitHub issue, but {e.message}",
+                        "add a GitHub remote, or remove on_failure from the header",
+                    )
+                )
+        results.append(replace(checked, warnings=warnings, secrets=where))
+    return results
 
 
 def pick_run(task: Task, backend: Backend, run_id: str | None, failed: bool) -> Run:
@@ -147,7 +187,7 @@ def pick_run(task: Task, backend: Backend, run_id: str | None, failed: bool) -> 
     )
 
 
-def trigger(task: Task, backend: Backend, wait: bool, dry_run: bool = False) -> Run | None:
+def trigger(task: Task, backend: Backend, wait: bool, dry_run: bool) -> Run | None:
     """Start a run now. With `wait`, follow it until it ends or the task's timeout (plus
     queueing time) passes, and return it as last seen; None if it never showed up.
 
@@ -158,8 +198,7 @@ def trigger(task: Task, backend: Backend, wait: bool, dry_run: bool = False) -> 
     backend.trigger(task, dry_run)
     if not wait:
         return None
-    minutes = task.timeout_minutes or DEFAULT_TIMEOUT_MINUTES
-    deadline = time.monotonic() + minutes * 60 + 300
+    deadline = time.monotonic() + task.timeout_minutes * 60 + 300
     seen = None
     while time.monotonic() < deadline:
         time.sleep(POLL_SECONDS)

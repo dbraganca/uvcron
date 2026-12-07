@@ -13,12 +13,18 @@ from pathlib import Path
 from uvcron import keychain
 from uvcron.backends.base import PENDING, DeployResult, Run, write_generated
 from uvcron.backends.github.gh import GhRun, GitHub
-from uvcron.backends.github.workflow import DRY_RUN_TITLE, render, standard_offset, workflow_path
+from uvcron.backends.github.workflow import (
+    DRY_RUN_TITLE,
+    render,
+    standard_offset,
+    workflow_file,
+    workflow_path,
+)
 from uvcron.errors import UvcronError
 from uvcron.schedule import next_run, to_utc
 from uvcron.task import Task
 
-_WORKFLOW = re.compile(r"^uvcron-(.+)\.yml$")
+_WORKFLOW = re.compile(re.escape(workflow_file("NAME")).replace("NAME", "(.+)"))
 _TIMESTAMP = re.compile(r"^﻿?\d{4}-\d\d-\d\dT[\d:.]+Z ?")
 _CONCLUSIONS = {"success": "ok", "failure": "failed", "timed_out": "timeout"}
 
@@ -29,17 +35,16 @@ class GitHubBackend:
 
     def deploy(self, task: Task) -> DeployResult:
         repo = self.gh.repo()
-        secrets: dict[str, dict[str, str]] = task.uvcron.get("secrets") or {}
-        missing = sorted(set(secrets) - self.gh.secret_names())
+        missing = sorted(set(task.secrets) - self.gh.secret_names())
         values = {name: keychain.read(name) for name in missing}
         if absent := [name for name, value in values.items() if not value]:
-            raise keychain.missing_error(task.name, absent, secrets)
+            raise keychain.missing_error(task.name, absent, task.secrets)
         for name, value in values.items():
             self.gh.set_secret(name, value)
 
         rel = workflow_path(task)
         content = render(task)
-        file = write_generated(Path(rel), content, rel)
+        file = write_generated(Path(rel), content)
         active = self.gh.file_on_branch(rel, repo.default_branch) == content
         nxt = None
         if not active:
@@ -62,7 +67,7 @@ class GitHubBackend:
         return "deployed" if text == render(task) else "changed"
 
     def list_runs(self, task: Task, limit: int) -> list[Run]:
-        return [_from_gh(r) for r in self.gh.list_runs(Path(workflow_path(task)).name, limit)]
+        return [_from_gh(r) for r in self.gh.list_runs(workflow_file(task.name), limit)]
 
     def run_log(self, task: Task, run: Run, failed_only: bool) -> str:
         if run.status in PENDING:
@@ -74,7 +79,7 @@ class GitHubBackend:
         text = self.gh.run_log(run.id, failed_only)
         return text if failed_only else _task_step(text, f"Run {task.name}")
 
-    def trigger(self, task: Task, dry_run: bool = False) -> None:
+    def trigger(self, task: Task, dry_run: bool) -> None:
         rel = workflow_path(task)
         branch = self.gh.repo().default_branch
         if self.gh.file_on_branch(rel, branch) is None:
@@ -83,25 +88,25 @@ class GitHubBackend:
                 f"{rel} is not on {branch}, so GitHub has nothing to run.",
                 f"run `uvcron deploy {task.name}`, then merge {rel} into {branch}",
             )
-        self.gh.run_workflow(Path(rel).name, branch, dry_run)
+        self.gh.run_workflow(workflow_file(task.name), branch, dry_run)
 
     def next_run(self, task: Task, now: datetime) -> datetime | None:
         """From the workflow's UTC cron lines; GitHub may start a run later under load."""
-        schedule = task.uvcron.get("schedule")
-        if not schedule:
+        if not task.schedule:
             return None
-        offset = standard_offset(task.uvcron.get("timezone"), now.year)
-        times = [next_run(line, now.astimezone(UTC)) for line in to_utc(schedule, offset)]
+        offset = standard_offset(task.timezone, now.year)
+        times = [next_run(line, now.astimezone(UTC)) for line in to_utc(task.schedule, offset)]
         return min((t for t in times if t), default=None)
 
     def runs_url(self, task: Task) -> str | None:
-        return f"https://github.com/{self.gh.repo().name}/actions/workflows/uvcron-{task.name}.yml"
+        repo = self.gh.repo().name
+        return f"https://github.com/{repo}/actions/workflows/{workflow_file(task.name)}"
 
     def scheduled(self) -> dict[str, str]:
         branch = self.gh.repo().default_branch
         found = {}
         for file in self.gh.list_dir(".github/workflows", branch):
-            if m := _WORKFLOW.match(file):
+            if m := _WORKFLOW.fullmatch(file):
                 found[m.group(1)] = f"git rm .github/workflows/{file}, then merge into {branch}"
         return found
 

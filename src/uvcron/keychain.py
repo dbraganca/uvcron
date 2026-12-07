@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections.abc import Iterable
 
 from uvcron.errors import UvcronError
 
@@ -36,7 +37,6 @@ def _security(args: list[str], stdin: str | None = None) -> subprocess.Completed
         input=stdin,
         capture_output=True,
         text=True,
-        check=False,
         start_new_session=True,
     )
 
@@ -68,7 +68,7 @@ def save(name: str, value: str) -> None:
         )
 
 
-def lookup(names) -> dict[str, str]:
+def lookup(names: Iterable[str]) -> dict[str, str]:
     """Values for the given names that exist: the environment first, then the keychain."""
     found = {}
     for name in names:

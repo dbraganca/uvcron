@@ -13,12 +13,12 @@ def test_parses_header(project):
     assert task.timeout_minutes == 5
 
 
-def test_dependencies_are_parsed(project):
+def test_header_with_dependencies_parses(project):
     path = project / "tasks" / "d.py"
     path.write_text(
         '# /// script\n# dependencies = ["httpx"]\n#\n# [tool.uvcron]\n# target = "github"\n# ///\n'
     )
-    assert load_task(path).dependencies == ["httpx"]
+    assert load_task(path).target == "github"
 
 
 def code_of(path) -> UvcronError:

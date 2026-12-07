@@ -3,7 +3,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from uvcron.schedule import next_run, validate_cron
+from uvcron.schedule import next_run, to_calendar, validate_cron
 
 
 @pytest.mark.parametrize(
@@ -61,3 +61,14 @@ def test_not_a_string():
 def test_next_run(cron, expected):
     after = datetime(2026, 11, 18, 12, 50, 30, tzinfo=ZoneInfo("Europe/Lisbon"))
     assert next_run(cron, after).strftime("%Y-%m-%d %H:%M") == expected
+
+
+def test_to_calendar_and_next_run_share_crons_day_rule():
+    # Both day fields restricted: either one matches, and 0-6 is every day.
+    assert to_calendar("0 9 1 * 0-6") == [{"Minute": 0, "Hour": 9}]
+    after = datetime(2026, 7, 1, 10, tzinfo=ZoneInfo("UTC"))
+    assert next_run("0 9 1 * 0-6", after) == datetime(2026, 7, 2, 9, tzinfo=ZoneInfo("UTC"))
+    # A day field starting with * means a day must match both.
+    days = [{"Minute": 0, "Hour": 9, "Day": d, "Weekday": 1} for d in (1, 11, 21, 31)]
+    assert to_calendar("0 9 */10 * 1") == days
+    assert next_run("0 9 */10 * 1", after) == datetime(2026, 8, 31, 9, tzinfo=ZoneInfo("UTC"))

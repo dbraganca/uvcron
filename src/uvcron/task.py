@@ -17,18 +17,20 @@ from uvcron.schedule import validate_cron
 # Reference regex from PEP 723.
 _BLOCK = re.compile(r"(?m)^# /// (?P<type>[a-zA-Z0-9-]+)$\s(?P<content>(^#(| .*)$\s)+)^# ///$")
 
-KNOWN_KEYS = ("schedule", "timezone", "target", "on_failure", "timeout", "secrets", "setup")
-SECRET_FIELDS = ("help", "get", "pattern")
+_KNOWN_KEYS = ("schedule", "timezone", "target", "on_failure", "timeout", "secrets", "setup")
+_SECRET_FIELDS = ("help", "get", "pattern")
 SECRET_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
 # Env vars a task may read that are never secrets to declare.
-RUNTIME_ENV = frozenset({"HOME", "PATH", "USER", "PWD", "TZ", "LANG", "CI", "TMPDIR"})
+_RUNTIME_ENV = frozenset({"HOME", "PATH", "USER", "PWD", "TZ", "LANG", "CI", "TMPDIR"})
 # Name parts that suggest a secret. Other undeclared env vars are usually settings (a dry-run
 # flag, say), and warning about those taught people to ignore the warning (ADR 0003).
 _SECRET_WORDS = frozenset(
     "TOKEN KEY APIKEY SECRET PASSWORD PASSWD PASS PAT CREDENTIAL CREDENTIALS AUTH DSN "
     "WEBHOOK COOKIE SESSION PRIVATE DATABASE".split()
 )
-TARGETS = ("local", "github")
+_TARGETS = ("local", "github")
+TASKS_DIR = Path("tasks")
+
 # Package managers whose install lines `check` expects to pin a version.
 _INSTALLERS = {"npm", "pnpm", "yarn", "pip", "pip3", "uv"}
 
@@ -37,13 +39,27 @@ _INSTALLERS = {"npm", "pnpm", "yarn", "pip", "pip3", "uv"}
 class Task:
     name: str
     path: Path
-    dependencies: list[str] = field(default_factory=list)
-    requires_python: str | None = None
     uvcron: dict[str, Any] = field(default_factory=dict)
 
     @property
-    def timeout_minutes(self) -> float | None:
-        return self.uvcron.get("timeout")
+    def target(self) -> str:
+        return self.uvcron.get("target", "local")
+
+    @property
+    def schedule(self) -> str | None:
+        return self.uvcron.get("schedule")
+
+    @property
+    def timezone(self) -> str | None:
+        return self.uvcron.get("timezone")
+
+    @property
+    def secrets(self) -> dict[str, dict[str, str]]:
+        return self.uvcron.get("secrets", {})
+
+    @property
+    def timeout_minutes(self) -> float:
+        return self.uvcron.get("timeout", 30)
 
     @property
     def setup(self) -> list[str]:
@@ -51,7 +67,7 @@ class Task:
 
     @property
     def issue_on_failure(self) -> bool:
-        return (self.uvcron.get("on_failure") or {}).get("issue") is True
+        return self.uvcron.get("on_failure", {}).get("issue", False)
 
 
 @dataclass(frozen=True)
@@ -59,7 +75,8 @@ class CheckResult:
     task: str
     errors: list[UvcronError] = field(default_factory=list)
     warnings: list[UvcronError] = field(default_factory=list)
-    secrets: dict[str, list[str]] = field(default_factory=dict)  # name -> where it is
+    # Secret name -> where it is kept: "keychain", "github".
+    secrets: dict[str, list[str]] = field(default_factory=dict)
 
     @property
     def ok(self) -> bool:
@@ -77,7 +94,7 @@ class CheckResult:
         }
 
 
-def find_task(name: str, tasks_dir: Path = Path("tasks")) -> Path:
+def find_task(name: str, tasks_dir: Path = TASKS_DIR) -> Path:
     """`name` is a task name or its file, so `x` and `tasks/x.py` both work."""
     path = tasks_dir / f"{Path(name).name.removesuffix('.py')}.py"
     if not path.is_file():
@@ -89,25 +106,30 @@ def find_task(name: str, tasks_dir: Path = Path("tasks")) -> Path:
     return path
 
 
+def all_tasks() -> list[Path]:
+    paths = sorted(TASKS_DIR.glob("*.py"))
+    if not paths:
+        raise UvcronError(
+            "no_tasks",
+            f"No task files in {TASKS_DIR}/.",
+            "run from the repo root that contains tasks/, or create tasks/<name>.py",
+        )
+    return paths
+
+
 def load_task(path: Path) -> Task:
     """Parse and validate a task; raise the first problem found."""
-    data, config, _ = _parse(path)
+    config, _ = _parse(path)
     errors = _validate(config)
     if errors:
         raise errors[0]
-    return Task(
-        name=path.stem,
-        path=path,
-        dependencies=list(data.get("dependencies", [])),
-        requires_python=data.get("requires-python"),
-        uvcron=config,
-    )
+    return Task(name=path.stem, path=path, uvcron=config)
 
 
 def check_task(path: Path) -> CheckResult:
     """Report every problem in a task, plus warnings for undeclared env reads."""
     try:
-        _, config, text = _parse(path)
+        config, text = _parse(path)
     except UvcronError as e:
         return CheckResult(path.stem, errors=[e])
     errors = _validate(config)
@@ -126,7 +148,7 @@ def check_task(path: Path) -> CheckResult:
         warnings += _env_warnings(config, reads)
     setup = config.get("setup")
     if isinstance(setup, list):
-        warnings += [_unpinned_warning(cmd) for cmd in setup if _unpinned(cmd)]
+        warnings += [_unpinned_warning(cmd, names) for cmd in setup if (names := _unpinned(cmd))]
     return CheckResult(path.stem, errors=errors, warnings=warnings)
 
 
@@ -134,7 +156,7 @@ def _env_warnings(config: dict[str, Any], reads: set[str]) -> list[UvcronError]:
     warnings: list[UvcronError] = []
     secrets = config.get("secrets")
     declared = set(secrets) if isinstance(secrets, dict) else set()
-    for name in sorted(reads - declared - RUNTIME_ENV):
+    for name in sorted(reads - declared - _RUNTIME_ENV):
         if name.startswith(("GITHUB_", "RUNNER_")) or not looks_secret(name):
             continue
         warnings.append(
@@ -175,11 +197,11 @@ def _unpinned(cmd: Any) -> list[str]:
     return [p for p in packages if not re.search(r"(.@\d|==)", p)]
 
 
-def _unpinned_warning(cmd: str) -> UvcronError:
-    names = ", ".join(_unpinned(cmd))
+def _unpinned_warning(cmd: str, names: list[str]) -> UvcronError:
     return UvcronError(
         "setup_unpinned",
-        f"setup line {cmd!r} installs {names} without a version, so runs can change silently.",
+        f"setup line {cmd!r} installs {', '.join(names)} without a version, "
+        "so runs can change silently.",
         "pin a version, e.g. 'npm install -g some-cli@1.2.3' or 'pip install pkg==1.2.3'",
     )
 
@@ -215,7 +237,7 @@ def _is_env_getter(func: ast.expr) -> bool:
     return False
 
 
-def _parse(path: Path) -> tuple[dict[str, Any], dict[str, Any], str]:
+def _parse(path: Path) -> tuple[dict[str, Any], str]:
     text = path.read_text()
     matches = [m for m in _BLOCK.finditer(text) if m.group("type") == "script"]
     if not matches:
@@ -257,16 +279,16 @@ def _parse(path: Path) -> tuple[dict[str, Any], dict[str, Any], str]:
             "tool.uvcron must be a table.",
             "write it as '# [tool.uvcron]' followed by key = value lines",
         )
-    return data, config, text
+    return config, text
 
 
 def _validate(config: dict[str, Any]) -> list[UvcronError]:
     errors: list[UvcronError] = []
     for key in config:
-        if key not in KNOWN_KEYS:
+        if key not in _KNOWN_KEYS:
             errors.append(
                 UvcronError(
-                    "unknown_key", f"Unknown key '{key}' in [tool.uvcron].", _hint(key, KNOWN_KEYS)
+                    "unknown_key", f"Unknown key '{key}' in [tool.uvcron].", _hint(key, _KNOWN_KEYS)
                 )
             )
 
@@ -287,9 +309,9 @@ def _validate(config: dict[str, Any]) -> list[UvcronError]:
             )
         )
     target = config.get("target")
-    if isinstance(target, str) and target not in TARGETS:
+    if isinstance(target, str) and target not in _TARGETS:
         errors.append(
-            UvcronError("invalid_target", f"Unknown target {target!r}.", _hint(target, TARGETS))
+            UvcronError("invalid_target", f"Unknown target {target!r}.", _hint(target, _TARGETS))
         )
     on_failure = config.get("on_failure", {})
     if not isinstance(on_failure, dict) or set(on_failure) - {"issue"}:
@@ -364,12 +386,12 @@ def _validate_secrets(secrets: Any) -> list[UvcronError]:
             )
             continue
         for key, value in spec.items():
-            if key not in SECRET_FIELDS:
+            if key not in _SECRET_FIELDS:
                 errors.append(
                     UvcronError(
                         "invalid_secret",
                         f"Unknown field '{key}' in secret {name}.",
-                        _hint(key, SECRET_FIELDS),
+                        _hint(key, _SECRET_FIELDS),
                     )
                 )
             elif not isinstance(value, str):

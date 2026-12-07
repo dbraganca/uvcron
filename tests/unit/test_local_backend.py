@@ -45,7 +45,7 @@ def mac(project, monkeypatch):
     """A Mac in Lisbon with uv and uvcron installed, and a fake launchctl."""
     monkeypatch.setattr("sys.platform", "darwin")
     monkeypatch.setattr(local_module, "local_zone", lambda: "Europe/Lisbon")
-    monkeypatch.setattr(local_module, "_exe", lambda name: f"/opt/bin/{name}")
+    monkeypatch.setattr(local_module, "_exe", lambda name, missing: f"/opt/bin/{name}")
     fake = FakeLaunchd()
     return LocalBackend(fake), fake
 
