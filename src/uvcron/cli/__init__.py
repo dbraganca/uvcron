@@ -2,9 +2,7 @@ import typer
 
 from uvcron.cli import tasks
 
-app = typer.Typer(
-    help="Schedule plain Python scripts, with no LLM in the loop.", no_args_is_help=True
-)
+app = typer.Typer(no_args_is_help=True)
 app.command("init")(tasks.init)
 app.command("check")(tasks.check)
 app.command("run")(tasks.run)
@@ -23,6 +21,3 @@ app.add_typer(secrets, name="secrets")
 @app.callback()
 def _main() -> None:
     """Schedule plain Python scripts, with no LLM in the loop."""
-
-
-__all__ = ["app"]

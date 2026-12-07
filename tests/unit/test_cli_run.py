@@ -197,6 +197,20 @@ def test_issue_says_what_changed_since_the_last_good_run():
     assert issues.changes("me/repo", None, "b") == issues.NO_GOOD_RUN
     assert issues.changes("me/repo", "a", "a") == issues.SAME_CODE
     assert issues.changes("me/repo", "a", "b").endswith("https://github.com/me/repo/compare/a...b")
+    assert issues.changes("me/repo", "a", None) == ""
+
+
+def test_issue_without_the_run_commit_makes_no_claim_about_changes():
+    from conftest import FakeGitHub
+
+    from uvcron import issues
+
+    gh = FakeGitHub()
+    assert issues.report(gh, "t", "failed", "log: x", "a", None) == "opened #1"
+    assert issues.report(gh, "t", "failed", "log: y", "a", None) == "commented on #1"
+    opened, again = gh.issues[1]["comments"]
+    assert opened.endswith("\n\nfailed: log: x")
+    assert again == "failed again: log: y"
 
 
 def test_local_issue_carries_the_compare_link(project, fake_uv, monkeypatch):

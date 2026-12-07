@@ -22,7 +22,7 @@ TARGET = Path("../../.agents/skills/uvcron")  # relative, so the link survives a
 def install_skill() -> dict[str, str]:
     """Write the skill and the Claude Code link: each created | updated | unchanged."""
     text = files("uvcron").joinpath("SKILL.md").read_text()
-    skill = write_generated(SKILL, text, str(SKILL))
+    skill = write_generated(SKILL, text)
     if LINK.is_symlink() and Path(os.readlink(LINK)) == TARGET:
         link = "unchanged"
     elif LINK.exists() or LINK.is_symlink():

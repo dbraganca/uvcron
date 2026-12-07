@@ -1,8 +1,12 @@
 import json
+import subprocess
 from pathlib import Path
 
+import pytest
 from conftest import write_task
 
+from uvcron import keychain, runner
+from uvcron.errors import UvcronError
 from uvcron.runner import run_task, runs_dir
 from uvcron.task import load_task
 
@@ -66,3 +70,21 @@ def test_dry_run_sets_the_flag_and_stays_out_of_the_history(project, fake_uv, mo
     assert not (runs_dir() / "d.jsonl").exists()
     assert Path(run_task(task).log_path).read_text() == "None\n"
     assert len((runs_dir() / "d.jsonl").read_text().splitlines()) == 1
+
+
+def test_no_git_means_no_commit(monkeypatch):
+    def no_git(*args, **kwargs):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(subprocess, "run", no_git)
+    assert runner._head() is None
+
+
+def test_a_keychain_error_leaves_no_marker(project, fake_uv, monkeypatch):
+    def locked(names):
+        raise UvcronError("keychain_failed", "locked", "unlock it")
+
+    monkeypatch.setattr(keychain, "lookup", locked)
+    with pytest.raises(UvcronError):
+        run_task(load_task(write_task(project, "k", "pass\n")))
+    assert not (runs_dir() / "k.running").exists()

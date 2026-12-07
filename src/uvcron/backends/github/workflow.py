@@ -4,28 +4,31 @@ from __future__ import annotations
 
 import math
 from datetime import UTC, datetime
-from zoneinfo import ZoneInfo
 
 from uvcron import issues
 from uvcron.backends.base import GENERATED_MARK
-from uvcron.schedule import to_utc
+from uvcron.schedule import to_utc, utc_offsets
 from uvcron.task import Task
 
 CHECKOUT = "actions/checkout@v7.0.1"
 SETUP_UV = "astral-sh/setup-uv@v10.3.3"
-DEFAULT_TIMEOUT_MINUTES = 30
 DRY_RUN_TITLE = "(dry run)"  # ends the title of a run started with `trigger --dry-run`
 
 
+def workflow_file(name: str) -> str:
+    """The name that links a task to its workflow and runs on GitHub."""
+    return f"uvcron-{name}.yml"
+
+
 def workflow_path(task: Task) -> str:
-    return f".github/workflows/uvcron-{task.name}.yml"
+    return f".github/workflows/{workflow_file(task.name)}"
 
 
 def render(task: Task, year: int | None = None) -> str:
     """The workflow file for a task. `year` fixes the DST lookup in tests."""
     name = task.name
     script = f"tasks/{name}.py"
-    timeout = math.ceil(task.timeout_minutes or DEFAULT_TIMEOUT_MINUTES)
+    timeout = math.ceil(task.timeout_minutes)
     lines = [
         f"# {GENERATED_MARK} from {script}. To change it, edit the task's header and run",
         f"# `uvcron deploy {name}`; edits made here are overwritten on the next deploy.",
@@ -37,14 +40,11 @@ def render(task: Task, year: int | None = None) -> str:
         "",
         "on:",
     ]
-    schedule = task.uvcron.get("schedule")
-    if schedule:
+    if task.schedule:
         lines.append("  schedule:")
-        lines += [
-            f"    {c}" for c in _schedule_comment(schedule, task.uvcron.get("timezone"), year)
-        ]
-        offset = standard_offset(task.uvcron.get("timezone"), year)
-        lines += [f'    - cron: "{c}"' for c in to_utc(schedule, offset)]
+        lines += [f"    {c}" for c in _schedule_comment(task.schedule, task.timezone, year)]
+        offset = standard_offset(task.timezone, year)
+        lines += [f'    - cron: "{c}"' for c in to_utc(task.schedule, offset)]
     lines += [
         "  workflow_dispatch:",
         "    inputs:",
@@ -82,10 +82,9 @@ def render(task: Task, year: int | None = None) -> str:
         # On the step, not the job, so a timeout still reaches the issue steps below.
         f"        timeout-minutes: {timeout}",
     ]
-    secrets = task.uvcron.get("secrets") or {}
-    if secrets:
+    if task.secrets:
         lines.append("        env:")
-        lines += [f"          {s}: ${{{{ secrets.{s} }}}}" for s in secrets]
+        lines += [f"          {s}: ${{{{ secrets.{s} }}}}" for s in task.secrets]
     if task.issue_on_failure:
         lines += _issue_steps(name)
     return "\n".join(lines) + "\n"
@@ -120,7 +119,7 @@ def _issue_steps(name: str) -> list[str]:
         "          # What changed since the last successful run (uvcron.issues.changes);",
         "          # left out if the lookup fails, so it never stops the issue.",
         '          changes=""',
-        f"          if good=$(gh run list --workflow uvcron-{name}.yml --status success"
+        f"          if good=$(gh run list --workflow {workflow_file(name)} --status success"
         " --limit 1 --json headSha --jq '.[0].headSha // \"\"'); then",
         '            if [ -z "$good" ]; then',
         f'              changes="{issues.NO_GOOD_RUN}"',
@@ -158,12 +157,8 @@ def _offsets(timezone: str | None, year: int | None) -> tuple[int, int]:
     """(standard, daylight) UTC offsets in minutes; equal when the zone has no DST."""
     if not timezone or timezone == "UTC":
         return 0, 0
-    zone = ZoneInfo(timezone)
-    y = year or datetime.now(UTC).year
-    samples = [
-        datetime(y, m, 15, 12, tzinfo=zone).utcoffset().total_seconds() // 60 for m in (1, 7)
-    ]
-    return int(min(samples)), int(max(samples))
+    samples = utc_offsets(timezone, year or datetime.now(UTC).year)
+    return min(samples), max(samples)
 
 
 def standard_offset(timezone: str | None, year: int | None) -> int:

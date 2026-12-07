@@ -6,9 +6,6 @@ in progress doesn't look like no run.
 A dry run sets UVCRON_DRY_RUN=1 for the task, which should then read but not write
 (no messages sent, nothing moved). It keeps its log but stays out of the run history, so
 `status` never mistakes a test for a scheduled run.
-
-Declared secrets come from the environment, or else the keychain, and their values are
-replaced with *** in the log as it is written.
 """
 
 from __future__ import annotations
@@ -25,8 +22,6 @@ from pathlib import Path
 from uvcron import keychain
 from uvcron.errors import UvcronError
 from uvcron.task import Task
-
-DEFAULT_TIMEOUT_MINUTES = 30.0
 
 
 @dataclass(frozen=True)
@@ -48,8 +43,9 @@ def runs_dir() -> Path:
 
 def run_task(task: Task, timeout_minutes: float | None = None, dry_run: bool = False) -> RunRecord:
     if timeout_minutes is None:
-        timeout_minutes = task.timeout_minutes or DEFAULT_TIMEOUT_MINUTES
+        timeout_minutes = task.timeout_minutes
 
+    secrets = keychain.lookup(task.secrets)
     start = datetime.now(UTC)
     commit = _head()
     log_path = runs_dir() / task.name / f"{start.strftime('%Y%m%dT%H%M%S%fZ')}.log"
@@ -58,7 +54,6 @@ def run_task(task: Task, timeout_minutes: float | None = None, dry_run: bool = F
     current = {"pid": os.getpid(), "started_at": start.isoformat(), "log_path": str(log_path)}
     if not dry_run:
         marker.write_text(json.dumps(current))
-    secrets = keychain.lookup(task.uvcron.get("secrets") or {})
     env = {**os.environ, **secrets, **({"UVCRON_DRY_RUN": "1"} if dry_run else {})}
 
     try:
@@ -82,11 +77,7 @@ def run_task(task: Task, timeout_minutes: float | None = None, dry_run: bool = F
                 exit_code, status = None, "timeout"
             copy.join()
     except FileNotFoundError as e:
-        raise UvcronError(
-            "uv_not_found",
-            "The 'uv' executable was not found on PATH.",
-            "install uv: https://docs.astral.sh/uv/getting-started/installation/",
-        ) from e
+        raise uv_not_found() from e
     finally:
         marker.unlink(missing_ok=True)
 
@@ -107,8 +98,19 @@ def run_task(task: Task, timeout_minutes: float | None = None, dry_run: bool = F
     return record
 
 
+def uv_not_found() -> UvcronError:
+    return UvcronError(
+        "uv_not_found",
+        "The 'uv' executable was not found on PATH.",
+        "install uv: https://docs.astral.sh/uv/getting-started/installation/",
+    )
+
+
 def _head() -> str | None:
-    out = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True)
+    try:
+        out = subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True)
+    except FileNotFoundError:
+        return None
     return out.stdout.strip() if out.returncode == 0 else None
 
 

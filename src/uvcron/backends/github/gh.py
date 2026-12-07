@@ -12,7 +12,7 @@ import json
 import shutil
 import subprocess
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Any, Protocol
 
 from uvcron.errors import UvcronError
 
@@ -43,23 +43,19 @@ class GitHub(Protocol):
 
     def file_on_branch(self, path: str, branch: str) -> str | None:
         """The file's text on that branch, or None if it isn't there."""
-        ...
 
     def list_dir(self, path: str, branch: str) -> list[str]:
         """File names in a directory on that branch; empty if it isn't there."""
-        ...
 
     def list_runs(self, workflow: str, limit: int) -> list[GhRun]:
         """Newest first; empty if the workflow doesn't exist on GitHub."""
-        ...
 
     def run_log(self, run_id: str, failed_only: bool) -> str: ...
 
-    def run_workflow(self, workflow: str, branch: str, dry_run: bool = False) -> None: ...
+    def run_workflow(self, workflow: str, branch: str, dry_run: bool) -> None: ...
 
     def open_issue(self, title: str) -> int | None:
         """The number of the open issue with exactly this title, if there is one."""
-        ...
 
     def create_issue(self, title: str, body: str) -> int: ...
 
@@ -88,19 +84,21 @@ class GhCli:
         self._gh("secret", "set", name, "--repo", self.repo().name, stdin=value)
 
     def file_on_branch(self, path: str, branch: str) -> str | None:
-        endpoint = f"repos/{self.repo().name}/contents/{path}?ref={branch}"
-        try:
-            out = self._gh("api", endpoint)
-        except _NotFound:
-            return None
-        return base64.b64decode(json.loads(out)["content"]).decode()
+        found = self._contents(path, branch)
+        return None if found is None else base64.b64decode(found["content"]).decode()
 
     def list_dir(self, path: str, branch: str) -> list[str]:
+        entries = self._contents(path, branch) or []
+        return [e["name"] for e in entries if e.get("type") == "file"]
+
+    def _contents(self, path: str, branch: str) -> Any:
+        """The contents API's answer for a path on a branch; None if it isn't there."""
         try:
-            out = self._gh("api", f"repos/{self.repo().name}/contents/{path}?ref={branch}")
+            return json.loads(
+                self._gh("api", f"repos/{self.repo().name}/contents/{path}?ref={branch}")
+            )
         except _NotFound:
-            return []
-        return [e["name"] for e in json.loads(out) if e.get("type") == "file"]
+            return None
 
     def list_runs(self, workflow: str, limit: int) -> list[GhRun]:
         fields = "databaseId,status,conclusion,createdAt,event,url,displayTitle"
@@ -126,7 +124,7 @@ class GhCli:
         flag = "--log-failed" if failed_only else "--log"
         return self._gh("run", "view", run_id, "--repo", self.repo().name, flag)
 
-    def run_workflow(self, workflow: str, branch: str, dry_run: bool = False) -> None:
+    def run_workflow(self, workflow: str, branch: str, dry_run: bool) -> None:
         args = ["workflow", "run", workflow, "--repo", self.repo().name, "--ref", branch]
         self._gh(*args, *(["-f", "dry_run=true"] if dry_run else []))
 

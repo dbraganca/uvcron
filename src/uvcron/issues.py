@@ -9,6 +9,11 @@ with `gh` in shell steps (see backends/github/workflow.py); this is the local ru
 from __future__ import annotations
 
 from uvcron.backends.github.gh import GitHub
+from uvcron.errors import UvcronError
+from uvcron.runner import RunRecord, read_runs
+from uvcron.task import Task
+
+_LOOKBACK = 50  # local runs searched for the last successful one
 
 
 def title(task_name: str) -> str:
@@ -32,23 +37,33 @@ SAME_CODE = (
 
 
 def changes(repo: str, good: str | None, now: str | None) -> str:
-    """What changed between the last successful run's commit and this run's."""
+    """What changed between the last successful run's commit and this run's; empty when
+    this run's commit is unknown."""
     if not good:
         return NO_GOOD_RUN
-    if good == now or not now:
+    if not now:
+        return ""
+    if good == now:
         return SAME_CODE
     return (
         f"Changes since the last successful run: https://github.com/{repo}/compare/{good}...{now}"
     )
 
 
+def after_local_run(task: Task, record: RunRecord, gh: GitHub) -> str | None:
+    """report() for a run that just ended here. The run is recorded either way, so a GitHub
+    error comes back as what happened to the issue rather than raised."""
+    previous = read_runs(task.name, _LOOKBACK)[1:]
+    good = next((r.get("commit") for r in previous if r["status"] == "ok"), None)
+    where = f"log: {record.log_path}"
+    try:
+        return report(gh, task.name, record.status, where, good, record.commit)
+    except UvcronError as e:
+        return f"not updated ({e.code}): {e.fix}"
+
+
 def report(
-    gh: GitHub,
-    task_name: str,
-    status: str,
-    where: str,
-    good: str | None = None,
-    now: str | None = None,
+    gh: GitHub, task_name: str, status: str, where: str, good: str | None, now: str | None
 ) -> str | None:
     """Open, comment on or close the task's issue. Returns what it did, or None.
 
@@ -59,10 +74,14 @@ def report(
             return None
         gh.close_issue(number, f"Recovered: a run succeeded. {where}")
         return f"closed #{number}"
-    what = f"{changes(gh.repo().name, good, now)}"
+    what = changes(gh.repo().name, good, now)
     if number is None:
-        text = f"{body(task_name)}\n\n{status}: {where}\n\n{what}"
+        text = _paragraphs(body(task_name), f"{status}: {where}", what)
         number = gh.create_issue(title(task_name), text)
         return f"opened #{number}"
-    gh.comment_issue(number, f"{status} again: {where}\n\n{what}")
+    gh.comment_issue(number, _paragraphs(f"{status} again: {where}", what))
     return f"commented on #{number}"
+
+
+def _paragraphs(*texts: str) -> str:
+    return "\n\n".join(t for t in texts if t)

@@ -16,8 +16,8 @@ from uvcron.backends.base import DeployResult, Run, write_generated
 from uvcron.backends.local import launchd
 from uvcron.backends.local.launchd import Launchd
 from uvcron.errors import UvcronError
-from uvcron.runner import read_runs, running, runs_dir
-from uvcron.schedule import next_run
+from uvcron.runner import read_runs, running, runs_dir, uv_not_found
+from uvcron.schedule import next_run, utc_offsets
 from uvcron.task import Task
 
 AGENTS_DIR = Path.home() / "Library" / "LaunchAgents"
@@ -34,16 +34,16 @@ class LocalBackend:
                 "Local schedules use launchd, so they only work on macOS for now.",
                 'deploy from a Mac, or set target = "github" in the task header',
             )
-        if not task.uvcron.get("schedule"):
+        if not task.schedule:
             raise UvcronError(
                 "schedule_missing",
                 f"Task {task.name} has no schedule, so launchd has nothing to run.",
                 'add a schedule to the header, e.g. schedule = "0 9 * * 1-5"',
             )
         _check_zone(task)
-        secrets = task.uvcron.get("secrets") or {}
-        if missing := [n for n in secrets if not keychain.read(n)]:
-            raise keychain.missing_error(task.name, missing, secrets)  # launchd has no shell env
+        # The keychain only: launchd runs the job without this shell's environment.
+        if missing := [n for n in task.secrets if not keychain.read(n)]:
+            raise keychain.missing_error(task.name, missing, task.secrets)
         name, plist, content = _job(task)
         root = str(Path.cwd().resolve())
         other = launchd.read_job(plist).get("WorkingDirectory")
@@ -55,7 +55,7 @@ class LocalBackend:
                 f"{self.launchctl.domain}/{name} && rm {plist}",
             )
         (runs_dir() / task.name).mkdir(parents=True, exist_ok=True)
-        file = write_generated(plist, content, str(plist))
+        file = write_generated(plist, content)
         if file != "unchanged" or not self.launchctl.is_loaded(name):
             self.launchctl.load(plist)
 
@@ -65,13 +65,11 @@ class LocalBackend:
     def deploy_state(self, task: Task) -> str:
         """`changed` when deploy would write a different job than the one loaded. Code-only
         edits don't count: the job runs the task from the working copy."""
-        if sys.platform != "darwin":
-            return "not_deployed"
         name = launchd.label(task, Path.cwd().resolve())
         plist = AGENTS_DIR / f"{name}.plist"
         if not plist.is_file() or not self.launchctl.is_loaded(name):
             return "not_deployed"
-        if not task.uvcron.get("schedule"):
+        if not task.schedule:
             return "changed"
         return "deployed" if plist.read_text() == _job(task)[2] else "changed"
 
@@ -94,7 +92,7 @@ class LocalBackend:
             )
         return path.read_text()
 
-    def trigger(self, task: Task, dry_run: bool = False) -> None:
+    def trigger(self, task: Task, dry_run: bool) -> None:
         if dry_run:
             raise UvcronError(
                 "dry_run_runs_here",
@@ -102,7 +100,7 @@ class LocalBackend:
                 f"run `uvcron run {task.name} --dry-run`",
             )
         name = launchd.label(task, Path.cwd().resolve())
-        if sys.platform != "darwin" or not self.launchctl.is_loaded(name):
+        if not self.launchctl.is_loaded(name):
             raise UvcronError(
                 "not_deployed",
                 f"Task {task.name} has no launchd job, so there is nothing to start.",
@@ -112,18 +110,15 @@ class LocalBackend:
 
     def next_run(self, task: Task, now: datetime) -> datetime | None:
         """In this Mac's zone, where launchd schedules. A run missed asleep fires on wake."""
-        schedule = task.uvcron.get("schedule")
-        if not schedule:
+        if not task.schedule:
             return None
         zone = local_zone()
-        return next_run(schedule, now.astimezone(ZoneInfo(zone) if zone else None))
+        return next_run(task.schedule, now.astimezone(ZoneInfo(zone) if zone else None))
 
     def runs_url(self, task: Task) -> str | None:
         return None
 
     def scheduled(self) -> dict[str, str]:
-        if sys.platform != "darwin":
-            return {}
         root = Path.cwd().resolve()
         prefix = launchd.label_prefix(root)
         found = {}
@@ -145,9 +140,10 @@ def local_zone() -> str | None:
 
 
 def _check_zone(task: Task) -> None:
-    want = task.uvcron.get("timezone")
+    want = task.timezone
     have = local_zone()
-    if not want or want == have or (have and _same_offsets(want, have)):
+    year = datetime.now(UTC).year
+    if not want or want == have or (have and utc_offsets(want, year) == utc_offsets(have, year)):
         return
     raise UvcronError(
         "timezone_not_local",
@@ -159,37 +155,25 @@ def _check_zone(task: Task) -> None:
     )
 
 
-def _same_offsets(a: str, b: str) -> bool:
-    year = datetime.now(UTC).year
-    return all(
-        datetime(year, m, 15, 12, tzinfo=ZoneInfo(a)).utcoffset()
-        == datetime(year, m, 15, 12, tzinfo=ZoneInfo(b)).utcoffset()
-        for m in (1, 7)
-    )
-
-
 def _job(task: Task) -> tuple[str, Path, str]:
     """The job deploy writes for this task from this checkout: label, plist path, content."""
     root = Path.cwd().resolve()
     name = launchd.label(task, root)
     log = runs_dir() / task.name / "launchd.log"
-    content = launchd.render(task, root, _exe("uvcron"), _exe("uv"), log)
+    uvcron = _exe(
+        "uvcron",
+        UvcronError(
+            "uvcron_not_installed",
+            "`uvcron` is not on PATH, so launchd would have nothing to call.",
+            "install it as a tool: `uv tool install --editable .` from a uvcron checkout",
+        ),
+    )
+    content = launchd.render(task, root, uvcron, _exe("uv", uv_not_found()), log)
     return name, AGENTS_DIR / f"{name}.plist", content
 
 
-def _exe(name: str) -> str:
+def _exe(name: str, missing: UvcronError) -> str:
     """Absolute path for the plist. Symlinks are kept, so upgrades don't break the job."""
-    found = shutil.which(name)
-    if found is not None:
+    if found := shutil.which(name):
         return found
-    if name == "uv":
-        raise UvcronError(
-            "uv_not_found",
-            "The 'uv' executable was not found on PATH.",
-            "install uv: https://docs.astral.sh/uv/getting-started/installation/",
-        )
-    raise UvcronError(
-        "uvcron_not_installed",
-        "`uvcron` is not on PATH, so launchd would have nothing to call.",
-        "install it as a tool: `uv tool install --editable .` from a uvcron checkout",
-    )
+    raise missing

@@ -1,4 +1,4 @@
-"""Commands: init, check, run, deploy, trigger, status, logs, secrets set."""
+"""The uvcron commands: each prints Rich text, or compact JSON with --json."""
 
 from __future__ import annotations
 
@@ -15,19 +15,22 @@ from rich.markup import escape
 from rich.table import Table
 
 from uvcron import issues, keychain
-from uvcron.backends.base import Backend, backend_for
+from uvcron.backends.base import Backend
 from uvcron.backends.github.backend import GitHubBackend
 from uvcron.backends.github.gh import GhCli
 from uvcron.backends.local.backend import LocalBackend
 from uvcron.backends.local.launchd import Launchctl
-from uvcron.cli.output import console, emit_error, emit_json
+from uvcron.cli.output import console, emit_json, exit_on_error, print_problem
 from uvcron.errors import UvcronError
 from uvcron.init import install_skill
 from uvcron.registry import FAILED, pick_run, statuses
+from uvcron.registry import check as check_tasks
 from uvcron.registry import deploy as deploy_task
 from uvcron.registry import trigger as trigger_task
-from uvcron.runner import read_runs, run_task
-from uvcron.task import SECRET_NAME, check_task, find_task, load_task
+from uvcron.runner import run_task
+from uvcron.task import SECRET_NAME, Task, all_tasks, find_task, load_task
+
+OUTPUT_LINES = 40  # of the task's output in `run --json`; the full log is at log_path
 
 
 def _backends() -> dict[str, Backend]:
@@ -39,11 +42,8 @@ def init(
     json_out: Annotated[bool, typer.Option("--json", help="Compact JSON output.")] = False,
 ) -> None:
     """Install the uvcron skill for coding agents in this repo. Safe to run again."""
-    try:
+    with exit_on_error(json_out):
         result = install_skill()
-    except UvcronError as e:
-        emit_error(e, json_out)
-        raise typer.Exit(2) from e
     if json_out:
         emit_json(result)
     else:
@@ -71,27 +71,16 @@ def run(
     json_out: Annotated[bool, typer.Option("--json", help="Compact JSON output.")] = False,
 ) -> None:
     """Run a task once, with a timeout, and append the result to its run log."""
-    try:
-        loaded = load_task(find_task(task, Path("tasks")))
+    with exit_on_error(json_out):
+        loaded = load_task(find_task(task))
         missing = _missing_secrets(loaded)
         if missing and not dry_run:
-            raise keychain.missing_error(loaded.name, missing, loaded.uvcron["secrets"])
+            raise keychain.missing_error(loaded.name, missing, loaded.secrets)
         record = run_task(loaded, timeout, dry_run)
-    except UvcronError as e:
-        emit_error(e, json_out)
-        raise typer.Exit(2) from e
 
     issue = None
-    if not dry_run and loaded.issue_on_failure and loaded.uvcron.get("target") == "local":
-        try:
-            good = next(
-                (r.get("commit") for r in read_runs(loaded.name, 50)[1:] if r["status"] == "ok"),
-                None,
-            )
-            where = f"log: {record.log_path}"
-            issue = issues.report(GhCli(), loaded.name, record.status, where, good, record.commit)
-        except UvcronError as e:  # the run is recorded either way
-            issue = f"not updated ({e.code}): {e.fix}"
+    if not dry_run and loaded.issue_on_failure and loaded.target == "local":
+        issue = issues.after_local_run(loaded, record, GhCli())
 
     output = Path(record.log_path).read_text()
     if json_out:
@@ -110,14 +99,11 @@ def run(
     raise typer.Exit(0 if record.status == "ok" else 1)
 
 
-OUTPUT_LINES = 40  # of the task's output in `run --json`; the full log is at log_path
-
-
-def _missing_secrets(task) -> list[str]:
+def _missing_secrets(task: Task) -> list[str]:
     """Declared secrets in neither the environment nor the keychain. A real run refuses
     without them; a dry run goes ahead with the rest and names the missing ones."""
-    found = keychain.lookup(task.uvcron.get("secrets") or {})
-    return [n for n in task.uvcron.get("secrets") or {} if n not in found]
+    found = keychain.lookup(task.secrets)
+    return [n for n in task.secrets if n not in found]
 
 
 def _interactive() -> bool:
@@ -129,7 +115,7 @@ def secrets_set(
     json_out: Annotated[bool, typer.Option("--json", help="Compact JSON output.")] = False,
 ) -> None:
     """Save a secret's value in the macOS keychain for local runs. Asks for it, hidden."""
-    try:
+    with exit_on_error(json_out):
         if not SECRET_NAME.match(name):
             raise UvcronError(
                 "invalid_secret_name",
@@ -146,9 +132,6 @@ def secrets_set(
         if not value:
             raise UvcronError("empty_value", f"No value given for {name}.", "run it again")
         keychain.save(name, value)
-    except UvcronError as e:
-        emit_error(e, json_out)
-        raise typer.Exit(2) from e
     if json_out:
         emit_json({"secret": name, "status": "saved"})
     else:
@@ -162,23 +145,10 @@ def check(
     json_out: Annotated[bool, typer.Option("--json", help="Compact JSON output.")] = False,
 ) -> None:
     """Validate task headers and list every problem. Exit 2 if any task is invalid."""
-    tasks_dir = Path("tasks")
-    try:
-        if task:
-            paths = [find_task(task, tasks_dir)]
-        else:
-            paths = sorted(tasks_dir.glob("*.py"))
-            if not paths:
-                raise UvcronError(
-                    "no_tasks",
-                    f"No task files in {tasks_dir}/.",
-                    "run from the repo root that contains tasks/, or create tasks/<name>.py",
-                )
-    except UvcronError as e:
-        emit_error(e, json_out)
-        raise typer.Exit(2) from e
+    with exit_on_error(json_out):
+        paths = [find_task(task)] if task else all_tasks()
 
-    results = _with_secrets([check_task(p) for p in paths])
+    results = check_tasks(paths, GhCli())
     ok = all(r.ok for r in results)
     if json_out:
         emit_json({"ok": ok, "tasks": [r.to_dict() for r in results]})
@@ -187,59 +157,12 @@ def check(
             mark = "[green]ok[/green]" if r.ok else "[red]invalid[/red]"
             console.print(f"{mark} {escape(r.task)}")
             for e in r.errors:
-                console.print(f"  [red]error[/red] {e.code}: {escape(e.message)}")
-                console.print(f"    fix: {e.fix}", markup=False)
+                print_problem("error", "red", e)
             for w in r.warnings:
-                console.print(f"  [yellow]warning[/yellow] {w.code}: {escape(w.message)}")
-                console.print(f"    fix: {w.fix}", markup=False)
+                print_problem("warning", "yellow", w)
             for name, where in r.secrets.items():
                 console.print(f"  secret {name}: {', '.join(where) or 'missing'}", markup=False)
     raise typer.Exit(0 if ok else 2)
-
-
-def _with_secrets(results: list) -> list:
-    """Add where each declared secret is (names only, never values) and what's missing.
-
-    Read-only, so an agent can run it before `deploy`, which uploads to GitHub. A github
-    task's secret counts if GitHub or the keychain has it, since deploy uploads the rest."""
-    gh = GhCli()
-    on_github: set[str] | UvcronError | None = None
-    out = []
-    for r in results:
-        if not r.ok:
-            out.append(r)
-            continue
-        task = load_task(Path("tasks") / f"{r.task}.py")
-        declared = task.uvcron.get("secrets") or {}
-        github = task.uvcron.get("target") == "github"
-        warnings = list(r.warnings)
-        if github and declared and on_github is None:
-            try:
-                on_github = gh.secret_names()
-            except UvcronError as e:
-                on_github = e
-        where = {}
-        for name in declared:
-            where[name] = ["keychain"] if keychain.read(name) else []
-            if github and isinstance(on_github, set) and name in on_github:
-                where[name].append("github")
-        if github and isinstance(on_github, UvcronError) and declared:
-            warnings.append(on_github)
-        if missing := [n for n, w in where.items() if not w]:
-            warnings.append(keychain.missing_error(task.name, missing, declared))
-        if task.issue_on_failure and not github:
-            try:
-                gh.repo()
-            except UvcronError as e:
-                warnings.append(
-                    UvcronError(
-                        "issue_has_no_repo",
-                        f"on_failure opens a GitHub issue, but {e.message}",
-                        "add a GitHub remote, or remove on_failure from the header",
-                    )
-                )
-        out.append(type(r)(r.task, r.errors, warnings, where))
-    return out
 
 
 def deploy(
@@ -247,12 +170,9 @@ def deploy(
     json_out: Annotated[bool, typer.Option("--json", help="Compact JSON output.")] = False,
 ) -> None:
     """Schedule a task on its target, once its header is valid and its secrets exist."""
-    try:
-        path = find_task(task, Path("tasks"))
+    with exit_on_error(json_out):
+        path = find_task(task)
         result = deploy_task(path, _backends())
-    except UvcronError as e:
-        emit_error(e, json_out)
-        raise typer.Exit(2) from e
 
     if json_out:
         emit_json(result.to_dict())
@@ -262,17 +182,14 @@ def deploy(
             names = ", ".join(result.secrets_uploaded)
             console.print(f"uploaded from the keychain to {result.scheduler}: {names}")
         for w in result.warnings:
-            console.print(f"  [yellow]warning[/yellow] {w.code}: {escape(w.message)}")
-            console.print(f"    fix: {w.fix}", markup=False)
+            print_problem("warning", "yellow", w)
         if result.active:
             console.print(f"active: {result.scheduler} runs this task on its schedule")
-            zone = load_task(path).uvcron.get("timezone")
-            row = {"next_run": result.next_run, "target": result.target, "timezone": zone}
-            if when := _next_run_cell(row):
+            zone = load_task(path).timezone
+            if when := _next_run_cell(result.next_run, result.target, zone):
                 console.print(f"next run: {when}")
-        elif nxt := result.next:
-            console.print(f"[yellow]next[/yellow] {nxt.code}: {escape(nxt.message)}")
-            console.print(f"  fix: {nxt.fix}", markup=False)
+        elif result.next:
+            print_problem("next", "yellow", result.next, indent="")
     raise typer.Exit(0)
 
 
@@ -291,17 +208,14 @@ def trigger(
     json_out: Annotated[bool, typer.Option("--json", help="Compact JSON output.")] = False,
 ) -> None:
     """Start a run of a deployed task now, outside its schedule."""
-    try:
-        loaded = load_task(find_task(task, Path("tasks")))
-        backend = backend_for(loaded, _backends())
+    with exit_on_error(json_out):
+        loaded = load_task(find_task(task))
+        backend = _backends()[loaded.target]
         run_obj = trigger_task(loaded, backend, wait, dry_run)
         url = backend.runs_url(loaded)
-    except UvcronError as e:
-        emit_error(e, json_out)
-        raise typer.Exit(2) from e
 
-    run_dict = {k: v for k, v in asdict(run_obj).items() if v is not None} if run_obj else None
     if json_out:
+        run_dict = run_obj.to_dict() if run_obj else None
         emit_json({"task": loaded.name, "started": True, "runs_url": url, "run": run_dict})
     elif not wait:
         where = url or f"follow it with `uvcron logs {loaded.name}`"
@@ -323,18 +237,8 @@ def status(
 
     Exit 2 if a task is invalid or a schedule is orphaned, 1 if a last run failed.
     """
-    paths = sorted(Path("tasks").glob("*.py"))
-    try:
-        if not paths:
-            raise UvcronError(
-                "no_tasks",
-                "No task files in tasks/.",
-                "run from the repo root that contains tasks/, or create tasks/<name>.py",
-            )
-        rows = statuses(paths, _backends())
-    except UvcronError as e:
-        emit_error(e, json_out)
-        raise typer.Exit(2) from e
+    with exit_on_error(json_out):
+        rows = statuses(all_tasks(), _backends())
 
     invalid = any("error" in r for r in rows)
     failed = any((r.get("last_run") or {}).get("status") in FAILED for r in rows)
@@ -356,7 +260,7 @@ def status(
                 r["target"],
                 sched,
                 _last_run_cell(r["last_run"]),
-                _next_run_cell(r),
+                _next_run_cell(r["next_run"], r["target"], r["timezone"]),
                 _deploy_cell(r["deployed"]),
             )
         console.print(table)
@@ -379,13 +283,12 @@ def _last_run_cell(run: dict | None) -> str:
     return f"[{style}]{run['status']}[/{style}] {when}{link}"
 
 
-def _next_run_cell(r: dict) -> str:
+def _next_run_cell(next_run: str | None, target: str, timezone: str | None) -> str:
     """In the task's zone, or this machine's. GitHub may start late, hence the ~."""
-    if not r["next_run"]:
+    if not next_run:
         return ""
-    when = datetime.fromisoformat(r["next_run"])
-    when = when.astimezone(ZoneInfo(r["timezone"]) if r["timezone"] else None)
-    return ("~" if r["target"] == "github" else "") + when.strftime("%a %d %b %H:%M")
+    when = datetime.fromisoformat(next_run).astimezone(ZoneInfo(timezone) if timezone else None)
+    return ("~" if target == "github" else "") + when.strftime("%a %d %b %H:%M")
 
 
 def _deploy_cell(state: str) -> str:
@@ -406,14 +309,11 @@ def logs(
     json_out: Annotated[bool, typer.Option("--json", help="Compact JSON output.")] = False,
 ) -> None:
     """Show the log of a task's latest run (or latest failed run, or a given run)."""
-    try:
-        loaded = load_task(find_task(task, Path("tasks")))
-        backend = backend_for(loaded, _backends())
+    with exit_on_error(json_out):
+        loaded = load_task(find_task(task))
+        backend = _backends()[loaded.target]
         run_obj = pick_run(loaded, backend, run_id, failed)
         text = backend.run_log(loaded, run_obj, failed_only=failed)
-    except UvcronError as e:
-        emit_error(e, json_out)
-        raise typer.Exit(2) from e
 
     all_lines = text.splitlines()
     shown = all_lines[-lines:] if lines > 0 else all_lines
@@ -421,7 +321,7 @@ def logs(
         emit_json(
             {
                 "task": loaded.name,
-                "run": {k: v for k, v in asdict(run_obj).items() if v is not None},
+                "run": run_obj.to_dict(),
                 "truncated": len(shown) < len(all_lines),
                 "log": "\n".join(shown),
             }

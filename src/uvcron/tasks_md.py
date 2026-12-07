@@ -36,15 +36,13 @@ def render(paths: list[Path], backends: Mapping[str, Backend]) -> str:
         except UvcronError as e:
             lines.append(f"| {link} | header invalid: `{e.code}` | | | |")
             continue
-        schedule = task.uvcron.get("schedule")
-        when = f"`{schedule}` {task.uvcron.get('timezone') or ''}".strip() if schedule else ""
-        target = task.uvcron.get("target", "local")
+        when = f"`{task.schedule}` {task.timezone or ''}".strip() if task.schedule else ""
         try:
-            url = backends[target].runs_url(task) if target in backends else None
+            url = backends[task.target].runs_url(task)
         except UvcronError:
             url = None  # e.g. no GitHub remote yet
         runs = f"[runs]({url})" if url else "`uvcron status`"
-        row = [link, _summary(path), when, _TARGETS.get(target, target), runs]
+        row = [link, _summary(path), when, _TARGETS[task.target], runs]
         lines.append("| " + " | ".join(row) + " |")
     return "\n".join(lines) + "\n"
 

@@ -1,12 +1,15 @@
-"""Cron expressions: validation. Only the syntax both cron and GitHub Actions accept."""
+"""Cron expressions: validate them, and convert them to UTC, launchd entries and run times.
+
+Only the syntax both cron and GitHub Actions accept.
+"""
 
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from uvcron.errors import UvcronError
 
-# (name, low, high) for the five fields, in order.
 FIELDS = (
     ("minute", 0, 59),
     ("hour", 0, 23),
@@ -135,20 +138,26 @@ def to_calendar(expr: str) -> list[dict[str, int]]:
     """Rewrite a valid cron expression as launchd StartCalendarInterval entries.
 
     launchd fires when every key in one entry matches, and an absent key matches anything,
-    so a cron expression becomes the product of its restricted fields. Like cron, a day of
-    month and a day of week both set means either one: those become two sets of entries.
+    so a cron expression becomes the product of its restricted fields. When cron takes a
+    day matching either day field, those become two sets of entries.
     """
-    # A field that matches every value is left out of the entries.
+    parts = expr.split()
     values = [
         None if (v := _values(part, low, high)) == list(range(low, high + 1)) else v
-        for part, (_, low, high) in zip(expr.split(), FIELDS, strict=True)
+        for part, (_, low, high) in zip(parts, FIELDS, strict=True)
     ]
     minute, hour, dom, month, dow = values
-    if dom is not None and dow is not None:
-        return _product([minute, hour, dom, month, None]) + _product(
-            [minute, hour, None, month, dow]
-        )
-    return _product(values)
+    if not _either_day(parts):
+        return _product(values)
+    if dom is None or dow is None:  # either day field, and one of them is every day
+        return _product([minute, hour, None, month, None])
+    return _product([minute, hour, dom, month, None]) + _product([minute, hour, None, month, dow])
+
+
+def _either_day(parts: list[str]) -> bool:
+    """Cron's rule: when neither day field starts with *, a day matching either one counts;
+    otherwise a day must match both."""
+    return not parts[2].startswith("*") and not parts[4].startswith("*")
 
 
 def _values(part: str, low: int, high: int) -> list[int]:
@@ -183,8 +192,7 @@ def next_run(expr: str, after: datetime) -> datetime | None:
     minute, hour, dom, month, dow = (
         _values(part, low, high) for part, (_, low, high) in zip(parts, FIELDS, strict=True)
     )
-    # Like cron: if both day fields are restricted, a day matching either one counts.
-    either = not parts[2].startswith("*") and not parts[4].startswith("*")
+    either = _either_day(parts)
     start = after.replace(second=0, microsecond=0) + timedelta(minutes=1)
     day = start.date()
     for _ in range(5 * 366):
@@ -197,3 +205,9 @@ def next_run(expr: str, after: datetime) -> datetime | None:
                         return when
         day += timedelta(days=1)
     return None
+
+
+def utc_offsets(zone: str, year: int) -> tuple[int, int]:
+    """The zone's UTC offsets in minutes on Jan 15 and Jul 15: equal when it has no DST."""
+    jan, jul = (datetime(year, m, 15, 12, tzinfo=ZoneInfo(zone)).utcoffset() for m in (1, 7))
+    return int(jan.total_seconds() // 60), int(jul.total_seconds() // 60)
