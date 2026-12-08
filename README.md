@@ -69,7 +69,7 @@ GitHub tasks the [GitHub CLI](https://cli.github.com), logged in. Local tasks ne
 
 ## A task
 
-More in [examples/tasks](examples/tasks): a plain GitHub task, a hybrid with one structured
+More in [examples/tasks](https://github.com/dbraganca/uvcron/tree/main/examples/tasks): a plain GitHub task, a hybrid with one structured
 model call, and a local file job.
 
 ```python
@@ -181,7 +181,7 @@ is outside the code), never the task's output. Dry runs leave it alone.
 
 Version 0.1. Backends: GitHub Actions and launchd on macOS. Not yet: Linux or Windows local
 runs, other failure handlers (Slack, agent webhooks), OAuth helpers. The plan is in
-[docs/PLAN.md](docs/PLAN.md) and the design notes in [docs/design/](docs/design/).
+[docs/PLAN.md](https://github.com/dbraganca/uvcron/blob/main/docs/PLAN.md) and the design notes in [docs/design/](https://github.com/dbraganca/uvcron/tree/main/docs/design).
 
 ## Development
 

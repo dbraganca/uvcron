@@ -39,6 +39,9 @@ uvcron = "uvcron.cli:app"
 requires = ["hatchling>=1.27"]  # PEP 639 license metadata
 build-backend = "hatchling.build"
 
+[tool.hatch.build.targets.sdist]
+exclude = ["CLAUDE.md", ".github"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/uvcron"]
 
