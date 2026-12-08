@@ -211,3 +211,8 @@ def utc_offsets(zone: str, year: int) -> tuple[int, int]:
     """The zone's UTC offsets in minutes on Jan 15 and Jul 15: equal when it has no DST."""
     jan, jul = (datetime(year, m, 15, 12, tzinfo=ZoneInfo(zone)).utcoffset() for m in (1, 7))
     return int(jan.total_seconds() // 60), int(jul.total_seconds() // 60)
+
+
+def standard_offset(zone: str | None, year: int) -> int:
+    """The zone's standard-time UTC offset in minutes: what GitHub cron lines are written in."""
+    return min(utc_offsets(zone, year)) if zone and zone != "UTC" else 0

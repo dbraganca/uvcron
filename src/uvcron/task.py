@@ -8,18 +8,19 @@ import re
 import tomllib
 import zoneinfo
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from uvcron.errors import UvcronError
-from uvcron.schedule import validate_cron
+from uvcron.schedule import standard_offset, to_utc, validate_cron
 
 # Reference regex from PEP 723.
 _BLOCK = re.compile(r"(?m)^# /// (?P<type>[a-zA-Z0-9-]+)$\s(?P<content>(^#(| .*)$\s)+)^# ///$")
 
 _KNOWN_KEYS = ("schedule", "timezone", "target", "on_failure", "timeout", "secrets", "setup")
 _SECRET_FIELDS = ("help", "get", "pattern")
-SECRET_NAME = re.compile(r"^[A-Z_][A-Z0-9_]*$")
+SECRET_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 # Env vars a task may read that are never secrets to declare.
 _RUNTIME_ENV = frozenset({"HOME", "PATH", "USER", "PWD", "TZ", "LANG", "CI", "TMPDIR"})
 # Name parts that suggest a secret. Other undeclared env vars are usually settings (a dry-run
@@ -309,6 +310,11 @@ def _validate(config: dict[str, Any]) -> list[UvcronError]:
             )
         )
     target = config.get("target")
+    if not errors and target == "github" and isinstance(config.get("schedule"), str):
+        try:
+            to_utc(config["schedule"], standard_offset(timezone, datetime.now(UTC).year))
+        except UvcronError as e:
+            errors.append(e)
     if isinstance(target, str) and target not in _TARGETS:
         errors.append(
             UvcronError("invalid_target", f"Unknown target {target!r}.", _hint(target, _TARGETS))
@@ -368,7 +374,7 @@ def _validate_secrets(secrets: Any) -> list[UvcronError]:
         ]
     errors: list[UvcronError] = []
     for name, spec in secrets.items():
-        if not SECRET_NAME.match(name) or name.startswith("GITHUB_"):
+        if not SECRET_NAME.fullmatch(name) or name.startswith("GITHUB_"):
             errors.append(
                 UvcronError(
                     "invalid_secret_name",
@@ -417,7 +423,7 @@ def _validate_secrets(secrets: Any) -> list[UvcronError]:
 def _is_zone(name: str) -> bool:
     try:
         zoneinfo.ZoneInfo(name)
-    except (zoneinfo.ZoneInfoNotFoundError, ValueError):
+    except (zoneinfo.ZoneInfoNotFoundError, ValueError, OSError):
         return False
     return True
 

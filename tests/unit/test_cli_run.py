@@ -232,3 +232,22 @@ def test_local_issue_carries_the_compare_link(project, fake_uv, monkeypatch):
     subprocess.run([*git, "commit", "-q", "-am", "b"], cwd=project, check=True)
     runner.invoke(app, ["run", "t", "--json"])  # fails at commit b
     assert "/compare/" in gh.issues[1]["comments"][0]
+
+
+def test_output_that_is_not_utf8_is_still_shown(project, fake_uv):
+    write_task(project, "b", "import sys\nsys.stdout.buffer.write(b'caf\\xe9\\n')\n")
+    result = runner.invoke(app, ["run", "b", "--json"])
+    assert result.exit_code == 0 and json.loads(result.output)["output"] == "caf�"
+
+
+def test_the_issue_never_shows_local_paths(project, fake_uv, monkeypatch):
+    from conftest import FakeGitHub
+
+    from uvcron.cli import tasks as cli_tasks
+
+    gh = FakeGitHub()
+    monkeypatch.setattr(cli_tasks, "GhCli", lambda: gh)
+    write_task(project, "t", "raise SystemExit(1)\n", extra=LOCAL_ISSUE)
+    runner.invoke(app, ["run", "t", "--json"])
+    text = "\n".join(gh.issues[1]["comments"])
+    assert "uvcron logs t" in text and str(project.parent) not in text

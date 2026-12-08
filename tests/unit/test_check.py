@@ -65,6 +65,7 @@ def test_valid_secrets(project):
     [
         ("slack_token = {}", "invalid_secret_name"),
         ("GITHUB_PAT = {}", "invalid_secret_name"),
+        ('"TOKEN\\n" = {}', "invalid_secret_name"),
         ('TOKEN = "x"', "invalid_secret"),
         ('TOKEN = { hlp = "x" }', "invalid_secret"),
         ("TOKEN = { help = 1 }", "invalid_secret"),
@@ -249,3 +250,22 @@ def test_check_warns_about_an_issue_with_no_repo(project, monkeypatch):
     write_task(project, "l", "", extra='# target = "local"\n# on_failure = { issue = true }\n')
     data = json.loads(runner.invoke(app, ["check", "--json"]).output)
     assert [w["warning"] for w in data["tasks"][0]["warnings"]] == ["issue_has_no_repo"]
+
+
+def test_a_schedule_github_cant_run_fails_check_not_deploy(project):
+    path = write_task(project, "t", "", extra='# target = "github"\n# timezone = "Europe/Berlin"\n')
+    path.write_text(path.read_text().replace("0 9 * * 1", "0 */2 * * *"))
+    assert codes(check_task(path)) == ["schedule_not_convertible"]
+
+
+def test_a_locked_keychain_is_an_error_not_a_traceback(project, monkeypatch):
+    from uvcron import keychain
+    from uvcron.errors import UvcronError
+
+    def locked(name):
+        raise UvcronError("keychain_failed", "locked", "unlock it")
+
+    monkeypatch.setattr(keychain, "read", locked)
+    secrets_task(project, "A = {}")
+    result = runner.invoke(app, ["check", "--json"])
+    assert (result.exit_code, json.loads(result.output)["error"]) == (2, "keychain_failed")
