@@ -53,7 +53,6 @@ def init(
             highlight=False,
         )
         console.print("commit both, so every teammate's agent finds the skill", markup=False)
-    raise typer.Exit(0)
 
 
 def run(
@@ -189,7 +188,6 @@ def deploy(
                 console.print(f"next run: {when}")
         elif result.next:
             print_problem("next", "yellow", result.next, indent="")
-    raise typer.Exit(0)
 
 
 def trigger(
@@ -334,4 +332,3 @@ def logs(
         console.print(
             f"{run_obj.status} run {run_obj.id} {run_obj.url or run_obj.log_path}", markup=False
         )
-    raise typer.Exit(0)

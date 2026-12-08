@@ -60,9 +60,7 @@ class DeployResult:
             "active": self.active,
             "next": self.next.to_dict() if self.next else None,
             "next_run": self.next_run,
-            "warnings": [
-                {"warning": w.code, "message": w.message, "fix": w.fix} for w in self.warnings
-            ],
+            "warnings": [w.to_dict("warning") for w in self.warnings],
             "tasks_md": self.tasks_md,
             "secrets_uploaded": self.secrets_uploaded,
         }

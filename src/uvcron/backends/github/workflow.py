@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-from datetime import UTC, datetime
 
 from uvcron import issues
 from uvcron.backends.base import GENERATED_MARK
@@ -24,8 +23,8 @@ def workflow_path(task: Task) -> str:
     return f".github/workflows/{workflow_file(task.name)}"
 
 
-def render(task: Task, year: int | None = None) -> str:
-    """The workflow file for a task. `year` fixes the DST lookup in tests."""
+def render(task: Task) -> str:
+    """The workflow file for a task."""
     name = task.name
     script = f"tasks/{name}.py"
     timeout = math.ceil(task.timeout_minutes)
@@ -42,8 +41,8 @@ def render(task: Task, year: int | None = None) -> str:
     ]
     if task.schedule:
         lines.append("  schedule:")
-        lines += [f"    {c}" for c in _schedule_comment(task.schedule, task.timezone, year)]
-        offset = standard_offset(task.timezone, year or datetime.now(UTC).year)
+        lines += [f"    {c}" for c in _schedule_comment(task.schedule, task.timezone)]
+        offset = standard_offset(task.timezone)
         lines += [f'    - cron: "{c}"' for c in to_utc(task.schedule, offset)]
     lines += [
         "  workflow_dispatch:",
@@ -153,18 +152,18 @@ def _issue_steps(name: str) -> list[str]:
     ]
 
 
-def _offsets(timezone: str | None, year: int | None) -> tuple[int, int]:
+def _offsets(timezone: str | None) -> tuple[int, int]:
     """(standard, daylight) UTC offsets in minutes; equal when the zone has no DST."""
     if not timezone or timezone == "UTC":
         return 0, 0
-    samples = utc_offsets(timezone, year or datetime.now(UTC).year)
+    samples = utc_offsets(timezone)
     return min(samples), max(samples)
 
 
-def _schedule_comment(schedule: str, timezone: str | None, year: int | None) -> list[str]:
+def _schedule_comment(schedule: str, timezone: str | None) -> list[str]:
     if not timezone or timezone == "UTC":
         return ["# GitHub cron is UTC."]
-    standard, daylight = _offsets(timezone, year)
+    standard, daylight = _offsets(timezone)
     head = f'# Task schedule "{schedule}" in {timezone}. GitHub cron is UTC;'
     if standard == daylight:
         return [head, f"# {timezone} is always {_fmt(standard)}."]
