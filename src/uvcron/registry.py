@@ -44,7 +44,7 @@ class TaskStatus:
 
 
 def task_status(task: Task, backend: Backend, now: datetime | None = None) -> TaskStatus:
-    runs = [r for r in backend.list_runs(task, limit=10) if not r.dry_run][:1]
+    last = next((r for r in backend.list_runs(task, limit=10) if not r.dry_run), None)
     deployed = backend.deploy_state(task)
     upcoming = None
     if deployed != "not_deployed":
@@ -56,7 +56,7 @@ def task_status(task: Task, backend: Backend, now: datetime | None = None) -> Ta
         task.schedule,
         task.timezone,
         deployed,
-        runs[0] if runs else None,
+        last,
         upcoming,
     )
 

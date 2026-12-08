@@ -93,7 +93,7 @@ class GitHubBackend:
         """From the workflow's UTC cron lines; GitHub may start a run later under load."""
         if not task.schedule:
             return None
-        offset = standard_offset(task.timezone, now.year)
+        offset = standard_offset(task.timezone)
         times = [next_run(line, now.astimezone(UTC)) for line in to_utc(task.schedule, offset)]
         return min((t for t in times if t), default=None)
 

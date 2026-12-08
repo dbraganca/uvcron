@@ -7,7 +7,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -142,8 +142,7 @@ def local_zone() -> str | None:
 def _check_zone(task: Task) -> None:
     want = task.timezone
     have = local_zone()
-    year = datetime.now(UTC).year
-    if not want or want == have or (have and utc_offsets(want, year) == utc_offsets(have, year)):
+    if not want or want == have or (have and utc_offsets(want) == utc_offsets(have)):
         return
     raise UvcronError(
         "timezone_not_local",

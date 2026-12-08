@@ -8,7 +8,6 @@ import re
 import tomllib
 import zoneinfo
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -24,7 +23,7 @@ SECRET_NAME = re.compile(r"[A-Z_][A-Z0-9_]*")
 # Env vars a task may read that are never secrets to declare.
 _RUNTIME_ENV = frozenset({"HOME", "PATH", "USER", "PWD", "TZ", "LANG", "CI", "TMPDIR"})
 # Name parts that suggest a secret. Other undeclared env vars are usually settings (a dry-run
-# flag, say), and warning about those taught people to ignore the warning (ADR 0003).
+# flag, say), and a warning about each of those would teach people to ignore it.
 _SECRET_WORDS = frozenset(
     "TOKEN KEY APIKEY SECRET PASSWORD PASSWD PASS PAT CREDENTIAL CREDENTIALS AUTH DSN "
     "WEBHOOK COOKIE SESSION PRIVATE DATABASE".split()
@@ -88,9 +87,7 @@ class CheckResult:
             "task": self.task,
             "ok": self.ok,
             "errors": [e.to_dict() for e in self.errors],
-            "warnings": [
-                {"warning": w.code, "message": w.message, "fix": w.fix} for w in self.warnings
-            ],
+            "warnings": [w.to_dict("warning") for w in self.warnings],
             "secrets": self.secrets,
         }
 
@@ -312,7 +309,7 @@ def _validate(config: dict[str, Any]) -> list[UvcronError]:
     target = config.get("target")
     if not errors and target == "github" and isinstance(config.get("schedule"), str):
         try:
-            to_utc(config["schedule"], standard_offset(timezone, datetime.now(UTC).year))
+            to_utc(config["schedule"], standard_offset(timezone))
         except UvcronError as e:
             errors.append(e)
     if isinstance(target, str) and target not in _TARGETS:

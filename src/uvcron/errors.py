@@ -12,5 +12,5 @@ class UvcronError(Exception):
         self.message = message
         self.fix = fix
 
-    def to_dict(self) -> dict[str, str]:
-        return {"error": self.code, "message": self.message, "fix": self.fix}
+    def to_dict(self, kind: str = "error") -> dict[str, str]:
+        return {kind: self.code, "message": self.message, "fix": self.fix}
