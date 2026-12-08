@@ -18,7 +18,7 @@ CASES = sorted(p.stem for p in (GOLDEN / "tasks").glob("*.py"))
 def test_golden(name):
     """Set UPDATE_GOLDEN=1 to rewrite the expected files after a deliberate change."""
     task = load_task(GOLDEN / "tasks" / f"{name}.py")
-    out = render(task, year=2026)
+    out = render(task)
     expected = GOLDEN / f"uvcron-{name}.yml"
     if os.environ.get("UPDATE_GOLDEN"):
         expected.write_text(out)
