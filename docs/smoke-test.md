@@ -2,7 +2,7 @@
 
 Before each release, five requests go to a fresh coding agent that knows uvcron only through
 its skill (`uvcron init` in a throwaway repo). A request passes when the agent gets to the
-right outcome with no help beyond what a user would say. Phase 2's gate is 5 of 5.
+right outcome with no help beyond what a user would say. A release needs 5 of 5.
 
 Each run is safe by construction: the agent may not push, set secrets, send messages,
 trigger runs or load a launchd job. Where it would need the user, it stops and says what it

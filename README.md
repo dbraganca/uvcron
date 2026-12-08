@@ -180,8 +180,8 @@ is outside the code), never the task's output. Dry runs leave it alone.
 ## Status
 
 Version 0.1. Backends: GitHub Actions and launchd on macOS. Not yet: Linux or Windows local
-runs, other failure handlers (Slack, agent webhooks), OAuth helpers. The plan is in
-[docs/PLAN.md](https://github.com/dbraganca/uvcron/blob/main/docs/PLAN.md) and the design notes in [docs/design/](https://github.com/dbraganca/uvcron/tree/main/docs/design).
+runs, other failure handlers (Slack, agent webhooks), OAuth helpers. Why it works the way it
+does: [docs/decisions](https://github.com/dbraganca/uvcron/tree/main/docs/decisions).
 
 ## Development
 
