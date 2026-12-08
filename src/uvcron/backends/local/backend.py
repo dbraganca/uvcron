@@ -54,7 +54,7 @@ class LocalBackend:
                 f"rename the task, or remove the other job: launchctl bootout "
                 f"{self.launchctl.domain}/{name} && rm {plist}",
             )
-        (runs_dir() / task.name).mkdir(parents=True, exist_ok=True)
+        (runs_dir() / task.name).mkdir(mode=0o700, parents=True, exist_ok=True)
         file = write_generated(plist, content)
         if file != "unchanged" or not self.launchctl.is_loaded(name):
             self.launchctl.load(plist)
@@ -90,7 +90,7 @@ class LocalBackend:
                 f"The log for run {run.id} is gone: {path}.",
                 "run the task again with `uvcron run`",
             )
-        return path.read_text()
+        return path.read_text(errors="replace")
 
     def trigger(self, task: Task, dry_run: bool) -> None:
         if dry_run:
@@ -165,7 +165,7 @@ def _job(task: Task) -> tuple[str, Path, str]:
         UvcronError(
             "uvcron_not_installed",
             "`uvcron` is not on PATH, so launchd would have nothing to call.",
-            "install it as a tool: `uv tool install --editable .` from a uvcron checkout",
+            "install it as a tool: `uv tool install uvcron`",
         ),
     )
     content = launchd.render(task, root, uvcron, _exe("uv", uv_not_found()), log)

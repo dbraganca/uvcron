@@ -86,6 +86,13 @@ def test_pick_run_failed_and_by_id(gh_task):
     assert pick_run(gh_task, GitHubBackend(fake), "1", failed=False).id == "1"
 
 
+def test_logs_skip_dry_runs_unless_asked_by_id(gh_task):
+    dry = GhRun("4", "completed", "failure", "2026-11-14T16:00:00Z", "x", "u", "t (dry run)")
+    fake = FakeGitHub(runs={"uvcron-t.yml": [dry, gh_run("3", "failure")]})
+    assert pick_run(gh_task, GitHubBackend(fake), None, failed=True).id == "3"
+    assert pick_run(gh_task, GitHubBackend(fake), "4", failed=False).id == "4"
+
+
 def test_pick_run_none(gh_task):
     with pytest.raises(UvcronError) as e:
         pick_run(gh_task, gh(), None, failed=True)

@@ -16,12 +16,11 @@ from uvcron.backends.github.gh import GhRun, GitHub
 from uvcron.backends.github.workflow import (
     DRY_RUN_TITLE,
     render,
-    standard_offset,
     workflow_file,
     workflow_path,
 )
 from uvcron.errors import UvcronError
-from uvcron.schedule import next_run, to_utc
+from uvcron.schedule import next_run, standard_offset, to_utc
 from uvcron.task import Task
 
 _WORKFLOW = re.compile(re.escape(workflow_file("NAME")).replace("NAME", "(.+)"))

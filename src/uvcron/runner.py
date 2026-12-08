@@ -49,7 +49,7 @@ def run_task(task: Task, timeout_minutes: float | None = None, dry_run: bool = F
     start = datetime.now(UTC)
     commit = _head()
     log_path = runs_dir() / task.name / f"{start.strftime('%Y%m%dT%H%M%S%fZ')}.log"
-    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     marker = runs_dir() / f"{task.name}.running"
     current = {"pid": os.getpid(), "started_at": start.isoformat(), "log_path": str(log_path)}
     if not dry_run:
@@ -72,14 +72,17 @@ def run_task(task: Task, timeout_minutes: float | None = None, dry_run: bool = F
                 exit_code: int | None = proc.wait(timeout=timeout_minutes * 60)
                 status = "ok" if exit_code == 0 else "failed"
             except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait()
                 exit_code, status = None, "timeout"
+            finally:
+                if proc.poll() is None:  # timed out, or uvcron itself was interrupted
+                    os.killpg(proc.pid, signal.SIGKILL)
+                    proc.wait()
             copy.join()
     except FileNotFoundError as e:
         raise uv_not_found() from e
     finally:
-        marker.unlink(missing_ok=True)
+        if not dry_run:
+            marker.unlink(missing_ok=True)
 
     end = datetime.now(UTC)
     record = RunRecord(
@@ -116,12 +119,19 @@ def _head() -> str | None:
 
 def _copy_masked(stream, log, secrets: dict[str, str]) -> None:
     """Copy the task's output to its log line by line, with secret values replaced."""
-    values = sorted({v.encode() for v in secrets.values()}, key=len, reverse=True)
+    values = sorted(_masks(secrets), key=len, reverse=True)
     for line in iter(stream.readline, b""):
         for value in values:
             line = line.replace(value, b"***")
         log.write(line)
         log.flush()
+
+
+def _masks(secrets: dict[str, str]) -> set[bytes]:
+    """Each value, plus each line of a multi-line one (a PEM key), since output is masked
+    line by line. Lines under 8 characters, like a JSON key's braces, give nothing away."""
+    lines = (line.strip() for v in secrets.values() for line in v.splitlines())
+    return {v.encode() for v in secrets.values()} | {p.encode() for p in lines if len(p) >= 8}
 
 
 def running(task_name: str) -> dict | None:

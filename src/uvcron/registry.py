@@ -174,15 +174,15 @@ def pick_run(task: Task, backend: Backend, run_id: str | None, failed: bool) -> 
     runs = backend.list_runs(task, limit=50)
     if run_id:
         runs = [r for r in runs if r.id == run_id]
-    elif failed:
-        runs = [r for r in runs if r.status in FAILED]
+    else:
+        runs = [r for r in runs if not r.dry_run and (r.status in FAILED or not failed)]
     if runs:
         return runs[0]
     which = f"run {run_id}" if run_id else ("failed run" if failed else "run")
     raise UvcronError(
         "no_runs",
         f"No {which} found for {task.name}.",
-        f"dry runs aren't recorded; wait for the schedule, or start a real run with "
+        f"dry runs don't count; wait for the schedule, or start a real run with "
         f"`uvcron trigger {task.name}`",
     )
 

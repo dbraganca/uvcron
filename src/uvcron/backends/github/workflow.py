@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 from uvcron import issues
 from uvcron.backends.base import GENERATED_MARK
-from uvcron.schedule import to_utc, utc_offsets
+from uvcron.schedule import standard_offset, to_utc, utc_offsets
 from uvcron.task import Task
 
 CHECKOUT = "actions/checkout@v7.0.1"
@@ -43,7 +43,7 @@ def render(task: Task, year: int | None = None) -> str:
     if task.schedule:
         lines.append("  schedule:")
         lines += [f"    {c}" for c in _schedule_comment(task.schedule, task.timezone, year)]
-        offset = standard_offset(task.timezone, year)
+        offset = standard_offset(task.timezone, year or datetime.now(UTC).year)
         lines += [f'    - cron: "{c}"' for c in to_utc(task.schedule, offset)]
     lines += [
         "  workflow_dispatch:",
@@ -159,10 +159,6 @@ def _offsets(timezone: str | None, year: int | None) -> tuple[int, int]:
         return 0, 0
     samples = utc_offsets(timezone, year or datetime.now(UTC).year)
     return min(samples), max(samples)
-
-
-def standard_offset(timezone: str | None, year: int | None) -> int:
-    return _offsets(timezone, year)[0]
 
 
 def _schedule_comment(schedule: str, timezone: str | None, year: int | None) -> list[str]:

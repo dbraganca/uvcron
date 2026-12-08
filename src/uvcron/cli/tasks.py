@@ -82,7 +82,7 @@ def run(
     if not dry_run and loaded.issue_on_failure and loaded.target == "local":
         issue = issues.after_local_run(loaded, record, GhCli())
 
-    output = Path(record.log_path).read_text()
+    output = Path(record.log_path).read_text(errors="replace")
     if json_out:
         tail = "\n".join(output.splitlines()[-OUTPUT_LINES:])
         emit_json({**asdict(record), "output": tail, "issue": issue, "secrets_missing": missing})
@@ -116,7 +116,7 @@ def secrets_set(
 ) -> None:
     """Save a secret's value in the macOS keychain for local runs. Asks for it, hidden."""
     with exit_on_error(json_out):
-        if not SECRET_NAME.match(name):
+        if not SECRET_NAME.fullmatch(name):
             raise UvcronError(
                 "invalid_secret_name",
                 f"Secret name {name!r} is not valid.",
@@ -147,8 +147,7 @@ def check(
     """Validate task headers and list every problem. Exit 2 if any task is invalid."""
     with exit_on_error(json_out):
         paths = [find_task(task)] if task else all_tasks()
-
-    results = check_tasks(paths, GhCli())
+        results = check_tasks(paths, GhCli())
     ok = all(r.ok for r in results)
     if json_out:
         emit_json({"ok": ok, "tasks": [r.to_dict() for r in results]})

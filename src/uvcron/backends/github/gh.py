@@ -73,6 +73,12 @@ class GhCli:
     def repo(self) -> Repo:
         if self._repo is None:
             data = json.loads(self._gh("repo", "view", "--json", "nameWithOwner,defaultBranchRef"))
+            if not data["defaultBranchRef"]:
+                raise UvcronError(
+                    "repo_empty",
+                    f"{data['nameWithOwner']} has no commits yet.",
+                    "push a first commit to GitHub",
+                )
             self._repo = Repo(data["nameWithOwner"], data["defaultBranchRef"]["name"])
         return self._repo
 
@@ -156,21 +162,32 @@ class GhCli:
         if proc.returncode == 0:
             return proc.stdout
         err = proc.stderr.strip()
+        command = f"`gh {args[0]} {args[1]}`"
         if "HTTP 404" in err or "Not Found" in err or "could not find any workflows" in err:
-            raise _NotFound(err)
+            raise _NotFound(command, err)
         if "gh auth login" in err or "not logged" in err:
             raise UvcronError(
                 "gh_not_authenticated", "`gh` is not logged in.", "run `gh auth login`"
             )
-        if "no git remote" in err.lower() or "not a git repository" in err.lower():
+        if "git remote" in err.lower() or "not a git repository" in err.lower():
             raise UvcronError(
                 "no_github_repo",
                 "This directory is not a git repo with a GitHub remote.",
                 "run from the repo root, and add a GitHub remote (`gh repo create` or "
                 "`git remote add origin ...`)",
             )
-        raise UvcronError("gh_failed", f"`gh {args[0]} {args[1]}` failed: {err}", "see the error")
+        raise UvcronError(
+            "gh_failed",
+            f"{command} failed: {err}",
+            "check `gh auth status`, then run the same `gh` command by hand to see more",
+        )
 
 
-class _NotFound(Exception):
-    pass
+class _NotFound(UvcronError):
+    def __init__(self, command: str, err: str) -> None:
+        super().__init__(
+            "github_not_found",
+            f"{command} found nothing: {err}",
+            "check that it exists on GitHub (a new workflow must be on the default branch) "
+            "and that `gh auth status` has access to the repo",
+        )

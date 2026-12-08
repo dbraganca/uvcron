@@ -1,5 +1,7 @@
 import json
+import os
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -88,3 +90,47 @@ def test_a_keychain_error_leaves_no_marker(project, fake_uv, monkeypatch):
     with pytest.raises(UvcronError):
         run_task(load_task(write_task(project, "k", "pass\n")))
     assert not (runs_dir() / "k.running").exists()
+
+
+PEM = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0B\n-----END PRIVATE KEY-----"
+
+
+def test_a_multi_line_secret_is_masked_line_by_line(project, fake_uv, fake_keychain):
+    fake_keychain["KEY"] = PEM
+    extra = "#\n# [tool.uvcron.secrets]\n# KEY = {}\n"
+    body = "import os\nprint(os.environ['KEY'])\nprint('{')\n"
+    record = run_task(load_task(write_task(project, "pem", body, extra=extra)))
+    assert Path(record.log_path).read_text() == "***\n***\n***\n{\n"
+
+
+def test_logs_are_private_to_the_user(project, fake_uv):
+    record = run_task(load_task(write_task(project, "p", "pass\n")))
+    assert Path(record.log_path).parent.stat().st_mode & 0o777 == 0o700
+
+
+def test_a_dry_run_keeps_the_marker_of_a_real_run(project, fake_uv):
+    task = load_task(write_task(project, "d", "pass\n"))
+    run_task(task)  # creates runs/
+    marker = runs_dir() / "d.running"
+    marker.write_text("{}")
+    run_task(task, dry_run=True)
+    assert marker.exists()
+
+
+def test_an_interrupted_run_kills_the_task(project, fake_uv, monkeypatch):
+    body = "import os, time\nprint(os.getpid(), flush=True)\ntime.sleep(30)\n"
+    task = load_task(write_task(project, "i", body))
+    wait = subprocess.Popen.wait
+
+    def interrupted(self, timeout=None):
+        if timeout is None:
+            return wait(self)
+        time.sleep(1)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(subprocess.Popen, "wait", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        run_task(task)
+    log = next((runs_dir() / "i").glob("*.log"))
+    with pytest.raises(ProcessLookupError):
+        os.kill(int(log.read_text()), 0)

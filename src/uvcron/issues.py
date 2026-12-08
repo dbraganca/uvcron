@@ -55,7 +55,7 @@ def after_local_run(task: Task, record: RunRecord, gh: GitHub) -> str | None:
     error comes back as what happened to the issue rather than raised."""
     previous = read_runs(task.name, _LOOKBACK)[1:]
     good = next((r.get("commit") for r in previous if r["status"] == "ok"), None)
-    where = f"log: {record.log_path}"
+    where = f"log: `uvcron logs {task.name}` on the machine that ran it"
     try:
         return report(gh, task.name, record.status, where, good, record.commit)
     except UvcronError as e:
